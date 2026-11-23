@@ -279,7 +279,7 @@ window.__ModuleLoader__.load({
       copyConfigDone: '已复制，等快捷指令做好后粘贴到唯一的文本变量。',
       stepTest: '发送测试图',
       stepTestOptional: '发送测试图（可选）',
-      stepTestHint: '用插件内置的测试图走一遍 上传 → 消费 → 总结，确认链路通了。',
+      stepTestHint: '用插件内置的测试图走一遍 上传 → 消费 → 总结，确认仓库这边能上传、能消费。',
       testUpload: '发送测试图',
       testing: '正在发送…',
       testSuccess: '已上传并消费，看看「今天」列表。',
@@ -559,7 +559,7 @@ window.__ModuleLoader__.load({
       copyConfigDone: 'Copied. Paste it into the single Text variable once the shortcut exists.',
       stepTest: 'Send a test capture',
       stepTestOptional: 'Send a test capture (optional)',
-      stepTestHint: 'Runs a built-in test image through upload → consume → summary to prove the pipeline.',
+      stepTestHint: 'Runs a built-in test image through upload → consume → summary to prove the repository side works.',
       testUpload: 'Send test capture',
       testing: 'Sending…',
       testSuccess: 'Uploaded and consumed. Check Today.',
@@ -1115,8 +1115,28 @@ html[lang^="zh"] .ac-flow-month, html[lang^="zh"] .ac-flow-range, html[lang^="zh
 .ac-phone-sync .ac-set-row { justify-content: space-between; }
 .ac-phone-sync .ac-set-value { margin-left: auto; text-align: right; }
 .ac-phone-sync .ac-settings-hint { color: var(--ac-muted); }
-.ac-diagnostics > .ac-set-actions { margin-top: 0; }
+.ac-diagnostics > .ac-set-actions { margin-top: 12px; }
 .ac-debug .ac-set-actions { margin-top: 14px; }
+.ac-diag-list { display: flex; flex-direction: column; gap: 7px; }
+.ac-diag-row { display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: 11.5px; line-height: 1.6; color: var(--dsw-alias-label-secondary); }
+.ac-diag-name { flex: none; min-width: 56px; color: var(--ac-muted); }
+.ac-diag-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ac-diag-message { min-width: 0; overflow-wrap: anywhere; }
+.ac-diag-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--ac-muted); align-self: center; }
+.ac-diag-dot[data-state="ok"] { background: var(--dsw-alias-state-success-primary); }
+.ac-diag-dot[data-state="warn"] { background: #c08a2e; }
+.ac-diag-dot[data-state="error"] { background: var(--dsw-alias-state-error-primary); }
+.ac-diag-result { margin-top: 12px; padding: 11px 13px; border-radius: 10px; background: var(--ac-surface); display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 6px; font-size: 12px; line-height: 1.6; color: var(--dsw-alias-label-secondary); }
+.ac-diag-result strong { font-weight: 500; color: var(--dsw-alias-label-primary); }
+.ac-diag-result[data-tone="ok"] strong { color: var(--dsw-alias-state-success-primary); }
+.ac-diag-result[data-tone="error"] { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 6%, var(--dsw-alias-bg-base)); color: var(--dsw-alias-state-error-primary); }
+.ac-diag-result[data-tone="error"] strong { color: var(--dsw-alias-state-error-primary); }
+.ac-diag-result .ac-ghost { height: 24px; margin-left: 2px; }
+.ac-diagnostics .ac-ghost[data-busy]:disabled { opacity: 1; color: var(--dsw-alias-label-secondary); background: var(--ac-surface); border-color: transparent; cursor: progress; }
+.ac-diag-scope { flex-basis: 100%; margin: 2px 0 0; font-size: 11px; line-height: 1.7; color: var(--ac-muted); }
+.ac-test-scope { margin-top: 4px; font-size: 11px; line-height: 1.7; color: var(--ac-muted); }
+.ac-spinner { flex: none; width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid currentColor; border-right-color: transparent; animation: ac-spin .7s linear infinite; align-self: center; }
+@keyframes ac-spin { to { transform: rotate(360deg); } }
 .ac-danger-zone .ac-settings-hint { max-width: 60ch; color: var(--ac-muted); }
 .ac-settings-status { flex-wrap: wrap; }
 .ac-settings-status-repo { overflow-wrap: anywhere; min-width: 0; }
@@ -3509,8 +3529,14 @@ html[lang^="zh"] .ac-flow-month, html[lang^="zh"] .ac-flow-range, html[lang^="zh
                 h('button', { className: 'ac-secondary', onClick: props.onTestUpload, disabled: props.testBusy },
                   props.testBusy ? t('testing') : t('testUpload')),
                 props.testMessage
-                  ? h('div', { className: props.testMessage.ok ? 'ac-success' : 'ac-error', style: { marginTop: 8 } },
-                      props.testMessage.ok ? t('testSuccess') : props.testMessage.text)
+                  ? h('div', { className: props.testMessage.ok ? 'ac-success' : 'ac-error', style: { marginTop: 8 }, role: props.testMessage.ok ? 'status' : 'alert' },
+                      props.testMessage.ok
+                        ? h(React.Fragment, null,
+                            h('div', null, tr('上传测试通过', 'Upload test passed') + ' · ' + timeText(props.testMessage.at || Date.now()) + tr('：', ': ') + t('testSuccess')),
+                            h('div', { className: 'ac-test-scope' },
+                              tr('测试图由这台 Mac 发出；手机 → GitHub 请用快捷指令实际发一张确认。',
+                                'The test capture is sent from this Mac. Send one from the phone to confirm phone → GitHub.')))
+                        : props.testMessage.text)
                   : null)),
             h('div', { className: 'ac-phone-sync' }, h('div', { className: 'ac-settings-subsection ac-expansion-label' }, tr('同步状态', 'Sync status')),
               h('div', { className: 'ac-set-row' },
@@ -3527,6 +3553,69 @@ html[lang^="zh"] .ac-flow-month, html[lang^="zh"] .ac-flow-range, html[lang^="zh
               h('div', { className: 'ac-settings-hint', style: { marginTop: 8 } }, t('githubPollHint')))) : h('p', { className: 'ac-settings-hint' }, tr('先使用上方的连接操作。连接后可下载专属快捷指令，再传到 iPhone 安装。', 'Connect above, then download your shortcut and install it on iPhone.')))
           : null)
 
+      const diagPending = github ? Number(github.queueCount) || 0 : 0
+      const diagError = github && (github.lastError || github.needsReconnect)
+        ? reconnectMessage(github)
+        : ''
+      const diagExpiring = Boolean(github && github.expiresSoon)
+      const diagState = diagError ? 'error' : (diagExpiring || diagPending > 0) ? 'warn' : 'ok'
+      const diagSync = github && github.lastSyncAt
+        ? tr('上次同步：', 'Last sync: ') + timeText(github.lastSyncAt)
+        : tr('尚未同步', 'not synced yet')
+      const diagRepoText = diagError
+        ? diagError
+        : tr(
+            '已连接 · ' + (diagPending > 0 ? diagPending + ' 条待处理' : '队列 0 条') + ' · ' + diagSync + (diagExpiring ? ' · 授权即将过期' : ''),
+            'Connected · ' + (diagPending > 0 ? diagPending + ' pending' : 'queue empty') + ' · ' + diagSync + (diagExpiring ? ' · authorization expiring soon' : '')
+          )
+      const diagRepoId = github && github.repo ? github.repo.owner + '/' + github.repo.name : null
+      const phoneRecord = props.phoneTest && (!props.phoneTest.repo || !diagRepoId || props.phoneTest.repo === diagRepoId)
+        ? props.phoneTest
+        : null
+      const phoneState = !phoneRecord ? 'unknown' : phoneRecord.ok ? 'ok' : 'error'
+      const phoneText = !phoneRecord
+        ? tr('尚未测试', 'Not tested yet')
+        : phoneRecord.ok
+          ? tr('上次测试成功 · ' + timeText(phoneRecord.at), 'Last test passed · ' + timeText(phoneRecord.at))
+          : tr('上次测试失败 · ' + timeText(phoneRecord.at) + (phoneRecord.text ? '：' + phoneRecord.text : ''), 'Last test failed · ' + timeText(phoneRecord.at) + (phoneRecord.text ? ': ' + phoneRecord.text : ''))
+
+      const diagRows = h('div', { className: 'ac-diag-list' },
+        h('div', { className: 'ac-diag-row' },
+          h('span', { className: 'ac-diag-dot', 'data-state': diagState, 'aria-hidden': 'true' }),
+          h('span', { className: 'ac-diag-name' }, tr('仓库连接', 'Repository')),
+          h('span', { className: 'ac-diag-text' }, diagRepoText)),
+        h('div', { className: 'ac-diag-row' },
+          h('span', { className: 'ac-diag-dot', 'data-state': phoneState, 'aria-hidden': 'true' }),
+          h('span', { className: 'ac-diag-name' }, tr('上传测试', 'Upload test')),
+          h('span', { className: 'ac-diag-text' }, phoneText)))
+
+      const repairView = props.repairing
+        ? h('div', { className: 'ac-diag-result', 'data-tone': 'busy', role: 'status' },
+            tr('正在检查 GitHub 仓库连接…', 'Checking the GitHub repository…'))
+        : props.repairResult
+          ? h('div', {
+              className: 'ac-diag-result',
+              'data-tone': props.repairResult.ok ? 'ok' : 'error',
+              role: props.repairResult.ok ? 'status' : 'alert',
+            },
+              props.repairResult.ok
+                ? h(React.Fragment, null,
+                    h('strong', null, tr('仓库连接正常', 'Repository connection is healthy')),
+                    h('span', null, '· ' + tr(
+                      (Number(props.repairResult.queueCount) || 0) > 0 ? Number(props.repairResult.queueCount) + ' 条待处理' : '队列 0 条',
+                      (Number(props.repairResult.queueCount) || 0) > 0 ? Number(props.repairResult.queueCount) + ' pending' : 'queue empty'
+                    ) + ' · ' + timeText(props.repairResult.at)),
+                    h('p', { className: 'ac-diag-scope' },
+                      tr('这次只验证了这台 Mac 到 GitHub 仓库的通路；还没有验证手机 → GitHub 的完整链路（「发送测试图」也从本机发出）。',
+                        'This only verified this Mac → GitHub repository. Phone → GitHub is still unverified — “Send test capture” also runs from this Mac.')))
+                : h(React.Fragment, null,
+                    h('span', { className: 'ac-diag-message' },
+                      h('strong', null, tr('检查失败', 'Check failed')),
+                      tr('：', ': ') + props.repairResult.text),
+                    h('span', null, '· ' + timeText(props.repairResult.at)),
+                    h('button', { className: 'ac-ghost', onClick: props.onRepair, disabled: props.busy || props.repairing }, tr('重试', 'Retry'))))
+          : null
+
       const advancedSection = h('div', { className: 'ac-advanced', 'data-open': advanced },
         h('button', { className: 'ac-advanced-toggle', type: 'button', 'aria-expanded': advanced, onClick: () => setAdvanced(!advanced) },
           h('span', null, advanced ? t('hideAdvanced') : t('advanced')),
@@ -3534,9 +3623,13 @@ html[lang^="zh"] .ac-flow-month, html[lang^="zh"] .ac-flow-range, html[lang^="zh
         advanced ? h('div', { className: 'ac-advanced-body' },
           h('div', { className: 'ac-diagnostics' },
             h('div', { className: 'ac-settings-subsection ac-expansion-label' }, t('diagnostics')),
+            diagRows,
             h('div', { className: 'ac-set-actions' },
-              h('button', { className: 'ac-ghost', onClick: props.onRepair, disabled: props.busy }, t('connectionCheck')),
+              h('button', { className: 'ac-ghost', onClick: props.onRepair, disabled: props.busy || props.repairing, 'data-busy': props.repairing || undefined },
+                props.repairing ? h('span', { className: 'ac-spinner', 'aria-hidden': 'true' }) : null,
+                props.repairing ? tr('正在检查…', 'Checking…') : t('connectionCheck')),
               h('button', { className: 'ac-ghost', 'aria-expanded': debugOpen, onClick: () => setDebugOpen(!debugOpen) }, debugOpen ? t('hideDebug') : t('showDebug'))),
+            repairView,
             debugOpen ? h('div', { className: 'ac-debug' },
               h('div', { className: 'ac-config' }, showConfig && shortcut ? shortcut.config : maskedConfig(shortcut && shortcut.config)),
               h('div', { className: 'ac-set-actions' },
@@ -3828,6 +3921,32 @@ html[lang^="zh"] .ac-flow-month, html[lang^="zh"] .ac-flow-range, html[lang^="zh
       const [configCopied, setConfigCopied] = useState(false)
       const [testBusy, setTestBusy] = useState(false)
       const [testMessage, setTestMessage] = useState(null)
+      const [repairing, setRepairing] = useState(false)
+      const [repairResult, setRepairResult] = useState(null)
+      const [phoneTest, setPhoneTest] = useState(() => {
+        try {
+          const saved = JSON.parse(localStorage.getItem('auracap.phoneTest') || 'null')
+          return saved && Number.isFinite(saved.at) ? saved : null
+        } catch { return null }
+      })
+      useEffect(() => {
+        try {
+          if (phoneTest) localStorage.setItem('auracap.phoneTest', JSON.stringify(phoneTest))
+          else localStorage.removeItem('auracap.phoneTest')
+        } catch {}
+      }, [phoneTest])
+      // A check result only describes the moment it ran: drop it once a later
+      // sync (success clears a failure) or error (clears a success) supersedes it.
+      useEffect(() => {
+        if (!repairResult) return
+        const checkedAt = repairResult.at
+        const syncedAt = github && github.lastSyncAt ? new Date(github.lastSyncAt).getTime() : 0
+        const failedAt = github && github.lastErrorAt ? new Date(github.lastErrorAt).getTime() : 0
+        const superseded = repairResult.ok
+          ? failedAt > checkedAt
+          : syncedAt > checkedAt && !(github && github.lastError)
+        if (superseded) setRepairResult(null)
+      }, [github, repairResult])
       const [shortcutFileBusy, setShortcutFileBusy] = useState(false)
       const [shortcutFileMessage, setShortcutFileMessage] = useState(null)
       const [shortcutDownloadedRepo, setShortcutDownloadedRepo] = useState(() => {
@@ -4248,6 +4367,8 @@ html[lang^="zh"] .ac-flow-month, html[lang^="zh"] .ac-flow-range, html[lang^="zh
         const version = ++deviceRequest.current
         setGithubBusy(true)
         setGithubError(null)
+        setRepairResult(null)
+        setTestMessage(null)
         try {
           const payload = await request(API + '/github/device', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
           if (deviceRequest.current === version) setDevice(Object.assign({ status: 'pending' }, payload))
@@ -4285,14 +4406,35 @@ html[lang^="zh"] .ac-flow-month, html[lang^="zh"] .ac-flow-range, html[lang^="zh
       }
 
       const repairGithub = async () => {
+        if (repairing) return
+        setRepairing(true)
         setGithubBusy(true)
         setGithubError(null)
+        setRepairResult(null)
         try {
-          setGithub(await request(API + '/github/repair', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }))
+          const status = await request(API + '/github/repair', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
+          // Stamp the result before the follow-up read so an error that lands
+          // during that read counts as newer and clears a stale success.
+          const checkedAt = Date.now()
+          setGithub(status)
           await loadGithub()
+          // The sync step records failures in lastError without failing the
+          // request, so a 200 does not mean the inbox was actually read.
+          if (status && status.lastError) {
+            setRepairResult({ ok: false, at: checkedAt, text: status.lastError })
+          } else {
+            setRepairResult({
+              ok: true,
+              at: checkedAt,
+              queueCount: Number(status && status.queueCount) || 0,
+            })
+          }
         } catch (repairError) {
-          setGithubError(repairError.message)
+          const text = repairError && repairError.message ? repairError.message : String(repairError)
+          setGithubError(text)
+          setRepairResult({ ok: false, at: Date.now(), text })
         } finally {
+          setRepairing(false)
           setGithubBusy(false)
         }
       }
@@ -4305,6 +4447,9 @@ html[lang^="zh"] .ac-flow-month, html[lang^="zh"] .ac-flow-range, html[lang^="zh
           setDevice(null)
           setShortcutDownloadedRepo(null)
           setShortcut(null)
+          setRepairResult(null)
+          setPhoneTest(null)
+          setTestMessage(null)
         } catch (disconnectError) {
           setGithubError(disconnectError.message)
         } finally {
@@ -4346,14 +4491,26 @@ html[lang^="zh"] .ac-flow-month, html[lang^="zh"] .ac-flow-range, html[lang^="zh
       const testGithubUpload = async () => {
         setTestBusy(true)
         setTestMessage(null)
+        const repoId = github && github.repo ? github.repo.owner + '/' + github.repo.name : null
         try {
           const payload = await request(API + '/github/test-upload', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
-          if (payload.status) setGithub(payload.status)
-          setTestMessage({ ok: true })
+          const status = payload.status || null
+          if (status) setGithub(status)
+          const at = Date.now()
+          // Consuming the upload can fail after a 200; the sync step records it
+          // in lastError instead of failing the request.
+          const failure = status && status.lastError
+            ? (localeIsZh() ? '测试图已上传，但未能消费：' : 'The test capture uploaded, but could not be consumed: ') + status.lastError
+            : null
+          setTestMessage(failure ? { ok: false, at, text: failure } : { ok: true, at })
+          setPhoneTest(failure ? { ok: false, at, text: failure, repo: repoId } : { ok: true, at, repo: repoId })
           await load()
           await loadGithub()
         } catch (testError) {
-          setTestMessage({ ok: false, text: testError.message })
+          const at = Date.now()
+          const text = testError && testError.message ? testError.message : String(testError)
+          setTestMessage({ ok: false, at, text })
+          setPhoneTest({ ok: false, at, text, repo: repoId })
         } finally {
           setTestBusy(false)
         }
@@ -4890,6 +5047,9 @@ html[lang^="zh"] .ac-flow-month, html[lang^="zh"] .ac-flow-range, html[lang^="zh
           onCopyConfig: copyConfig,
           testBusy,
           testMessage,
+          repairing,
+          repairResult,
+          phoneTest,
           onTestUpload: testGithubUpload,
           shortcutFileBusy,
           shortcutFileMessage,
