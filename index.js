@@ -2303,6 +2303,12 @@ export function parseSummary(text, fallbackLanguage = 'zh') {
     }
   }
 
+  // A reply that starts like JSON but never parses is truncated; do not dress the
+  // wreckage up as a note with a "{" title.
+  if (/^\s*\{/.test(cleaned)) {
+    return { title: '', content: '', excerpt: '', excerptClean: true, tags: [], entities: [], contentType: 'other', page: null, language }
+  }
+
   const summary = typeof merged.summary === 'string' ? merged.summary.trim() : ''
   if (summary) {
     if (/^\s*#{1,6}\s/m.test(summary)) {
@@ -2334,6 +2340,23 @@ export function parseSummary(text, fallbackLanguage = 'zh') {
     page: null,
     language,
   }
+}
+
+// A merge must come back as complete JSON. A truncated or malformed reply used to
+// fall through to the plain-text recovery and be stored as a note that starts with
+// a bare "{" and has no title, so reject it instead of keeping the wreckage.
+function parseMergeResult(text, language) {
+  const cleaned = String(text || '').trim()
+  for (const raw of balancedJsonObjects(cleaned)) {
+    let value = null
+    try { value = JSON.parse(raw) } catch { continue }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) continue
+    const body = typeof value.content === 'string' ? value.content.trim() : ''
+    const legacy = typeof value.summary === 'string' ? value.summary.trim() : ''
+    if (!body && !legacy) continue
+    return parseSummary(raw, language)
+  }
+  return null
 }
 
 const memoryDir = () => join(dataDir(), 'memory')
@@ -3052,6 +3075,7 @@ async function summarizeWork(llm, items, item) {
     }
     recordUsage(document ? 'document' : 'screenshot', usage)
     item.summary = parseSummary(text, language)
+    if (!item.summary || !item.summary.content) throw new Error('生成结果不完整，请重试')
     item.memoryVersion = 1
     item.status = 'ready'
     item.error = null
@@ -3636,13 +3660,16 @@ export async function mergeGroup(ctx, items, group) {
       provider: MODEL.provider,
       model: MODEL.model,
       reasoningEffort: 'off',
-      maxTokens: 2400,
+      // A sixteen screen merge needs more room than a two screen one; a cut off
+      // reply is invalid JSON and would otherwise be stored as a broken note.
+      maxTokens: Math.min(6000, 2400 + members.length * 300),
       system: prompt,
       messages: [{ role: 'user', content: [{ type: 'text', text: material }] }],
       signal: controller.signal,
     }))
     recordUsage('merge', result.usage)
-    const parsed = parseSummary(result.text, language)
+    const parsed = parseMergeResult(result.text, language)
+    if (!parsed) throw new Error('合并结果不完整，请重试')
     const content = parsed.content || parsed.summary || ''
     if (!content) throw new Error('合并结果为空')
     const mergedCandidate = {
