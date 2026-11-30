@@ -3095,15 +3095,17 @@ async function summarizeWork(llm, items, item) {
 async function collectStreamText(stream) {
   let text = ''
   let usage = null
+  let finishKind = ''
   for await (const chunk of stream) {
     if (chunk.type === 'text-delta') text += chunk.text
     else if (chunk.type === 'usage') usage = chunk.usage
     else if (chunk.type === 'finish') {
-      if (chunk.reason && chunk.reason.kind === 'error') throw new Error(chunk.reason.failure && chunk.reason.failure.message ? chunk.reason.failure.message : '模型调用失败')
-      if (chunk.reason && chunk.reason.kind === 'aborted') throw new Error('生成已取消')
+      finishKind = chunk.reason && chunk.reason.kind ? chunk.reason.kind : ''
+      if (finishKind === 'error') throw new Error(chunk.reason.failure && chunk.reason.failure.message ? chunk.reason.failure.message : '模型调用失败')
+      if (finishKind === 'aborted') throw new Error('生成已取消')
     }
   }
-  return { text, usage }
+  return { text, usage, finishKind }
 }
 
 async function extractEntitiesForItem(ctx, item) {
@@ -3174,9 +3176,11 @@ async function runMemoryBackfillWork(ctx, items) {
 const groupsFile = () => join(dataDir(), 'groups.json')
 let groupStore = { version: 1, groups: {} }
 const GROUP_WINDOW_MS = 15 * 60 * 1000
-// One article is usually under sixteen screens, and the merge prompt already caps
-// its material at 26k characters, so the group size is what splits a long batch.
-const GROUP_MAX = 16
+// A group is bounded by how much text one merge can take, not by a screen count:
+// a long chat stays one note while a dense article splits earlier. The screen cap
+// only exists so a burst of tiny captures cannot produce an absurd group.
+const GROUP_MATERIAL_CHARS = 24000
+const GROUP_MAX_SCREENS = 48
 const GROUP_THRESHOLD = 0.62
 // Screenshots taken back to back belong to one document. Two minutes is longer
 // than anyone needs to open a different article, so a longer gap ends the batch.
@@ -3366,13 +3370,31 @@ function pruneGroups(items) {
   if (changed) saveGroups()
 }
 
-function groupChunks(list, max) {
-  if (list.length <= max) return [list]
-  // Balance the slices so a long batch never leaves a one-screen leftover.
-  const count = Math.ceil(list.length / max)
-  const size = Math.ceil(list.length / count)
+function groupMaterialChars(item, cache) {
+  const summary = item && item.summary
+  return summary ? plainTextOfSummary(summary, cache).length : 0
+}
+
+// Split a batch by how much text one merge can digest, in capture order. A long
+// chat of short screens stays one note; a dense article splits sooner.
+function groupChunks(list, cache) {
   const chunks = []
-  for (let index = 0; index < list.length; index += size) chunks.push(list.slice(index, index + size))
+  let current = []
+  let size = 0
+  for (const item of list) {
+    const length = groupMaterialChars(item, cache)
+    const full = current.length >= 2 && (current.length >= GROUP_MAX_SCREENS || size + length > GROUP_MATERIAL_CHARS)
+    if (full) {
+      chunks.push(current)
+      current = []
+      size = 0
+    }
+    current.push(item)
+    size += length
+  }
+  if (current.length) chunks.push(current)
+  // Never leave a single screen on its own: fold it into the previous group.
+  if (chunks.length > 1 && chunks[chunks.length - 1].length === 1) chunks[chunks.length - 2].push(chunks.pop()[0])
   return chunks
 }
 
@@ -3437,10 +3459,19 @@ export function rebuildGroups(items) {
       joined.push(item)
     }
     if (!joined.length) continue
-    // Respect the same size limit as auto groups so one note stays readable.
-    const room = Math.max(0, GROUP_MAX - group.itemIds.length)
-    if (!room) continue
-    const accepted = joined.slice(0, room)
+    // Same limits as an auto group: by text volume first, screen count as a guard.
+    const screensRoom = Math.max(0, GROUP_MAX_SCREENS - group.itemIds.length)
+    if (!screensRoom) continue
+    let size = group.itemIds.reduce((total, itemId) => total + groupMaterialChars(byId.get(itemId), textCache), 0)
+    const accepted = []
+    for (const item of joined) {
+      if (accepted.length >= screensRoom) break
+      const length = groupMaterialChars(item, textCache)
+      if (accepted.length && size + length > GROUP_MATERIAL_CHARS) break
+      accepted.push(item)
+      size += length
+    }
+    if (!accepted.length) continue
     group.itemIds = group.itemIds.concat(accepted.map((item) => item.id))
     // Keep capture order so the merged note reads the same way as the article.
     const positions = new Map(ordered.map((item, index) => [item.id, index]))
@@ -3501,7 +3532,7 @@ export function rebuildGroups(items) {
     if (cluster.length < 2) continue
     const sorted = cluster.slice().sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
     // Long batches are split in capture order instead of dropping the overflow.
-    for (const limited of groupChunks(sorted, GROUP_MAX)) {
+    for (const limited of groupChunks(sorted, textCache)) {
       if (limited.length < 2) continue
       const ids = limited.map((item) => item.id)
       const id = groupIdFor(ids)
@@ -3654,22 +3685,28 @@ export async function mergeGroup(ctx, items, group) {
       : `## 第 ${index + 1} 屏\n时间：${item.createdAt}\n标题：${title}\n${content}`
   }).join('\n\n').slice(0, 26000)
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 120_000)
+  const timer = setTimeout(() => controller.abort(), 180_000)
   try {
-    const result = await collectStreamText(ctx.llm.stream({
-      provider: MODEL.provider,
-      model: MODEL.model,
-      reasoningEffort: 'off',
-      // A sixteen screen merge needs more room than a two screen one; a cut off
-      // reply is invalid JSON and would otherwise be stored as a broken note.
-      maxTokens: Math.min(6000, 2400 + members.length * 300),
-      system: prompt,
-      messages: [{ role: 'user', content: [{ type: 'text', text: material }] }],
-      signal: controller.signal,
-    }))
-    recordUsage('merge', result.usage)
-    const parsed = parseMergeResult(result.text, language)
-    if (!parsed) throw new Error('合并结果不完整，请重试')
+    // The reply budget follows the material: a two screen merge stays cheap and a
+    // long one gets room. A reply cut off at the budget is retried once with more.
+    const baseTokens = Math.max(1600, Math.min(7000, Math.round(material.length / 4) + 700))
+    let parsed = null
+    for (let attempt = 0; attempt < 2 && !parsed; attempt += 1) {
+      const result = await collectStreamText(ctx.llm.stream({
+        provider: MODEL.provider,
+        model: MODEL.model,
+        reasoningEffort: 'off',
+        maxTokens: attempt === 0 ? baseTokens : Math.min(8000, Math.round(baseTokens * 1.5)),
+        system: prompt,
+        messages: [{ role: 'user', content: [{ type: 'text', text: material }] }],
+        signal: controller.signal,
+      }))
+      recordUsage('merge', result.usage)
+      const next = parseMergeResult(result.text, language)
+      if (!next) continue
+      if (result.finishKind !== 'length' || attempt === 1) parsed = next
+    }
+    if (!parsed) throw new Error('合并结果不完整，已重试一次仍失败')
     const content = parsed.content || parsed.summary || ''
     if (!content) throw new Error('合并结果为空')
     const mergedCandidate = {
