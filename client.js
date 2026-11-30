@@ -39,6 +39,7 @@ window.__ModuleLoader__.load({
       groupMembers: '这组包含',
       groupSources: '来源',
       groupMerged: '已合并',
+      groupPending: '屏待并入',
       mergeGroup: '合并整理',
       merging: '正在合并…',
       splitGroup: '撤销合并整理',
@@ -319,6 +320,7 @@ window.__ModuleLoader__.load({
       groupMembers: 'This group',
       groupSources: 'Sources',
       groupMerged: 'Merged',
+      groupPending: 'screens to merge',
       mergeGroup: 'Summarize group',
       merging: 'Merging…',
       splitGroup: 'Remove merged summary',
@@ -2248,6 +2250,14 @@ html[lang^="zh"] .ac-flow-month, html[lang^="zh"] .ac-flow-range, html[lang^="zh
       return items.slice().sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0] || null
     }
 
+    // Screens that joined a group after its merged summary was generated.
+    function groupPendingCount(group, items) {
+      const merged = group && group.merged
+      if (!merged || !Array.isArray(merged.sourceItemIds) || !merged.sourceItemIds.length) return 0
+      const covered = new Set(merged.sourceItemIds)
+      return (items || []).filter((item) => !covered.has(item.id)).length
+    }
+
     function groupStatus(items) {
       const list = items || []
       if (list.some((item) => item.status === 'ready')) return 'ready'
@@ -2317,6 +2327,7 @@ html[lang^="zh"] .ac-flow-month, html[lang^="zh"] .ac-flow-range, html[lang^="zh
       const t = props.t
       const items = props.items || []
       const latest = groupLatest(items)
+      const pending = groupPendingCount(props.group, items)
       const primary = items.find((item) => item.id === props.group.primaryId) || items[0]
       const tag = primary && primary.summary && primary.summary.tags && primary.summary.tags[0]
       const name = groupTitle(props.group, items, t)
@@ -2334,7 +2345,8 @@ html[lang^="zh"] .ac-flow-month, html[lang^="zh"] .ac-flow-range, html[lang^="zh
           h('div', { className: 'ac-row-meta' },
             h('span', { className: 'ac-status' }, h('i', { className: 'ac-dot', 'data-state': groupStatus(items) })),
             latest ? h('span', null, timeText(latest.createdAt)) : null,
-            tag ? h('span', { className: 'ac-row-tag' }, '#' + tag) : null),
+            tag ? h('span', { className: 'ac-row-tag' }, '#' + tag) : null,
+            pending ? h('span', { className: 'ac-row-tag' }, pending + ' ' + t('groupPending')) : null),
           h('span', { className: 'ac-sr-only' }, t('groupCount') + ' ' + items.length + ' ' + t('groupScreens'))))
     }
 
@@ -2344,6 +2356,7 @@ html[lang^="zh"] .ac-flow-month, html[lang^="zh"] .ac-flow-range, html[lang^="zh
       const primary = items.find((item) => item.id === props.group.primaryId) || items[0]
       const merged = props.group.merged
       const latest = groupLatest(items)
+      const pending = groupPendingCount(props.group, items)
       const tag = primary && primary.summary && primary.summary.tags && primary.summary.tags[0]
       const mergedPreview = merged && merged.content ? plainTextOf({ content: merged.content }, 160) : ''
       const name = groupTitle(props.group, items, t)
@@ -2358,7 +2371,8 @@ html[lang^="zh"] .ac-flow-month, html[lang^="zh"] .ac-flow-range, html[lang^="zh
           h('div', { className: 'ac-card-desc' }, mergedPreview || previewOf(primary) || ''),
           h('div', { className: 'ac-card-meta' },
             latest ? h('span', null, timeText(latest.createdAt)) : null,
-            tag ? h('span', { className: 'ac-card-tag' }, '#' + tag) : null),
+            tag ? h('span', { className: 'ac-card-tag' }, '#' + tag) : null,
+            pending ? h('span', { className: 'ac-card-tag' }, pending + ' ' + t('groupPending')) : null),
           h('span', { className: 'ac-sr-only' }, t('groupCount') + ' ' + items.length + ' ' + t('groupScreens'))))
     }
 
@@ -2374,6 +2388,7 @@ html[lang^="zh"] .ac-flow-month, html[lang^="zh"] .ac-flow-range, html[lang^="zh
       const [confirmDelete, setConfirmDelete] = useState(false)
       const primary = items.find((item) => item.id === group.primaryId) || items[0]
       const latest = groupLatest(items)
+      const pending = groupPendingCount(group, items)
       const title = groupTitle(group, items, t)
       const merged = group.merged
       const mergedSections = merged && merged.content ? parseMarkdownSections(merged.content) : []
@@ -2399,7 +2414,7 @@ html[lang^="zh"] .ac-flow-month, html[lang^="zh"] .ac-flow-range, html[lang^="zh
 
       return h('article', { className: 'ac-detail ac-group-detail' },
         h('div', { className: 'ac-detail-inner' },
-          h('div', { className: 'ac-group-kicker' }, (merged ? t('groupMerged') : t('groupSame')) + ' · ' + items.length + ' ' + t('groupScreens')),
+          h('div', { className: 'ac-group-kicker' }, (merged ? t('groupMerged') : t('groupSame')) + ' · ' + items.length + ' ' + t('groupScreens') + (pending ? ' · ' + pending + ' ' + t('groupPending') : '')),
           h('h1', { className: 'ac-h1' }, title),
           h('div', { className: 'ac-meta' },
             h('span', null, t('groupCount') + ' ' + items.length + ' ' + t('groupScreens')),
@@ -4568,12 +4583,19 @@ html[lang^="zh"] .ac-flow-month, html[lang^="zh"] .ac-flow-range, html[lang^="zh
         setError(null)
         try {
           for (const file of files) {
+            const capturedAt = Number.isFinite(file.lastModified) && file.lastModified > 0
+              ? new Date(file.lastModified).toISOString()
+              : ''
+            const headers = {
+              'content-type': fileTypeOf(file),
+              'x-auracap-name': encodeURIComponent(file.name || t('untitledFile')),
+            }
+            // Screenshots keep the time they were taken, which is what makes a
+            // batch of pages groupable instead of using the upload clock.
+            if (capturedAt) headers['x-auracap-captured-at'] = capturedAt
             const payload = await request(API + '/import', {
               method: 'POST',
-              headers: {
-                'content-type': fileTypeOf(file),
-                'x-auracap-name': encodeURIComponent(file.name || t('untitledFile')),
-              },
+              headers,
               body: file,
             })
             if (payload.item) {

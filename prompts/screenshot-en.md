@@ -73,6 +73,9 @@ The `content` string must use `\n` for line breaks; do not put literal line brea
   "entities": [{"name": "AuraCap", "type": "project", "aliases": ["Gleanings"]}],
   "tags": ["work"],
   "contentType": "article | chat | map | product | code | social | document | video | schedule | receipt | other",
+  "page": null,
   "language": "en"
 }
 ```
+
+**The `page` field**: fill it only when a page number or pager is actually visible in the capture (e.g. `5/16`, `Page 5 of 16`, `05 / 16`), written as an object such as `{"index": 5, "total": 16}` — `index` is the current page, `total` is the last page (use `null` when the total is not shown). When no page marker is visible, set the whole field to `null`; never infer it from the title, context, or content. Chats, product pages, maps, and single-screen captures are normally `null`.

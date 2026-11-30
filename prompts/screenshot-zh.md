@@ -72,6 +72,9 @@
   "entities": [{"name": "AuraCap", "type": "project", "aliases": ["拾穗"]}],
   "tags": ["work"],
   "contentType": "article | chat | map | product | code | social | document | video | schedule | receipt | other",
+  "page": null,
   "language": "zh"
 }
 ```
+
+**`page` 字段**：只有画面里真的能看到页码或分页标记（如 `5/16`、`第 5 页`、`Page 5 of 16`、`05 / 16`）时才填，写成 `{"index": 5, "total": 16}` 这样的对象——`index` 是当前页，`total` 是总页数（看不到总数就填 `null`）。看不到页码时整个字段填 `null`，不要根据标题、上下文或内容推测；聊天、商品页、地图、单屏截图通常都是 `null`。

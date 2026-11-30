@@ -97,16 +97,16 @@ function storeOriginal(item, data) {
   item.imageFileMediaType = type
 }
 
-async function addImageItem(ctx, items, data, mediaType, name, source) {
-  return trackedTask(() => addImageItemWork(ctx, items, data, mediaType, name, source), 'content')
+async function addImageItem(ctx, items, data, mediaType, name, source, capturedAt) {
+  return trackedTask(() => addImageItemWork(ctx, items, data, mediaType, name, source, capturedAt), 'content')
 }
 
-async function addImageItemWork(ctx, items, data, mediaType, name, source) {
+async function addImageItemWork(ctx, items, data, mediaType, name, source, capturedAt) {
   const image = await ctx.attachments.saveImage({ data, mediaType, name })
   const item = {
     id: randomUUID(),
     kind: 'image',
-    createdAt: new Date().toISOString(),
+    createdAt: capturedAt || new Date().toISOString(),
     updatedAt: new Date().toISOString(),
     status: 'summarizing',
     image,
@@ -2109,6 +2109,19 @@ function headerText(value) {
   try { return decodeURIComponent(value) } catch { return value }
 }
 
+// Imported screenshots carry the time the system recorded for the file. It is only
+// trusted when it looks like a real capture time: not in the future, not nonsense.
+export function normalizeCapturedAt(value, now = Date.now()) {
+  if (value === undefined || value === null || value === '') return null
+  const text = String(value).trim()
+  if (!text || text.length > 64) return null
+  const time = /^\d+$/.test(text) ? Number(text) : Date.parse(text)
+  if (!Number.isFinite(time)) return null
+  if (time < Date.UTC(2000, 0, 1)) return null
+  if (time > now + 5 * 60 * 1000) return null
+  return new Date(time).toISOString()
+}
+
 function asStringArray(value, max) {
   if (!Array.isArray(value)) return []
   return value
@@ -2116,6 +2129,17 @@ function asStringArray(value, max) {
     .map((entry) => entry.trim())
     .filter(Boolean)
     .slice(0, max)
+}
+
+// The screenshot prompt reports the page it is looking at as a field, so grouping
+// never has to guess it out of prose. `total` is 0 when the capture does not show it.
+export function normalizePage(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const index = Number(value.index)
+  const rawTotal = value.total === undefined || value.total === null || value.total === '' ? 0 : Number(value.total)
+  if (!Number.isFinite(index) || index < 1 || index > 400) return null
+  if (rawTotal && (!Number.isFinite(rawTotal) || rawTotal < 2 || index > rawTotal)) return null
+  return { index: Math.round(index), total: rawTotal ? Math.round(rawTotal) : 0 }
 }
 
 function ensureCoreSection(content, language = 'zh') {
@@ -2256,6 +2280,7 @@ export function parseSummary(text, fallbackLanguage = 'zh') {
   let entities = normalizeEntities(merged.entities)
   let contentType = typeof merged.contentType === 'string' ? merged.contentType : 'other'
   let language = typeof merged.language === 'string' ? merged.language : fallbackLanguage
+  const page = normalizePage(merged.page)
 
   if (!content) {
     content = regexField(cleaned, 'content').trim()
@@ -2273,6 +2298,7 @@ export function parseSummary(text, fallbackLanguage = 'zh') {
       tags,
       entities,
       contentType,
+      page,
       language,
     }
   }
@@ -2280,7 +2306,7 @@ export function parseSummary(text, fallbackLanguage = 'zh') {
   const summary = typeof merged.summary === 'string' ? merged.summary.trim() : ''
   if (summary) {
     if (/^\s*#{1,6}\s/m.test(summary)) {
-      return { title: title || makeExcerpt(summary).slice(0, 24), content: ensureCoreSection(summary, language), excerpt: makeExcerpt(summary), excerptClean: true, tags, entities, contentType, language }
+      return { title: title || makeExcerpt(summary).slice(0, 24), content: ensureCoreSection(summary, language), excerpt: makeExcerpt(summary), excerptClean: true, tags, entities, contentType, page, language }
     }
     return {
       title: title || summary.split(/[。.!?\n]/)[0].slice(0, 24),
@@ -2290,6 +2316,7 @@ export function parseSummary(text, fallbackLanguage = 'zh') {
       tags,
       entities,
       contentType,
+      page,
       language,
     }
   }
@@ -2304,6 +2331,7 @@ export function parseSummary(text, fallbackLanguage = 'zh') {
     tags: [],
     entities: [],
     contentType: 'other',
+    page: null,
     language,
   }
 }
@@ -3122,8 +3150,15 @@ async function runMemoryBackfillWork(ctx, items) {
 const groupsFile = () => join(dataDir(), 'groups.json')
 let groupStore = { version: 1, groups: {} }
 const GROUP_WINDOW_MS = 15 * 60 * 1000
-const GROUP_MAX = 8
+// One article is usually under sixteen screens, and the merge prompt already caps
+// its material at 26k characters, so the group size is what splits a long batch.
+const GROUP_MAX = 16
 const GROUP_THRESHOLD = 0.62
+// Screenshots taken back to back belong to one document. Two minutes is longer
+// than anyone needs to open a different article, so a longer gap ends the batch.
+// Files stamped in the same instant are normally one bulk copy, not a capture run.
+const GROUP_RUN_GAP_MS = 2 * 60 * 1000
+const GROUP_MIN_GAP_MS = 1000
 
 
 function saveGroups() {
@@ -3186,10 +3221,72 @@ function groupSourceKind(item) {
   return (item.source && item.source.kind) || item.kind || 'local'
 }
 
+// "第 05/16 页", "05 / 16」页", "第 4 页", "page 3 of 16" all mark a position in
+// one document, and the page number is the strongest same-document signal we get.
+const PAGE_PATTERNS = [
+  /第\s*(\d{1,3})\s*[\/／]\s*(\d{1,3})\s*[」』"']?\s*页/,
+  /(\d{1,3})\s*[\/／]\s*(\d{1,3})\s*[」』"']?\s*页/,
+  /page\s*(\d{1,3})\s*(?:of|\/)\s*(\d{1,3})/i,
+  /第\s*(\d{1,3})\s*页/,
+  /page\s*(\d{1,3})/i,
+]
+
+function pageMarker(item, cache) {
+  const summary = item && item.summary
+  if (!summary) return null
+  const stored = normalizePage(summary.page)
+  if (stored) return stored
+  const text = [summary.title, plainTextOfSummary(summary, cache)].filter(Boolean).join(' ').slice(0, 6000)
+  if (!text) return null
+  for (const pattern of PAGE_PATTERNS) {
+    const match = pattern.exec(text)
+    if (!match) continue
+    const index = Number(match[1])
+    const total = match[2] ? Number(match[2]) : 0
+    if (!Number.isFinite(index) || index < 1 || index > 400) continue
+    if (total && (!Number.isFinite(total) || total < 2 || index > total)) continue
+    return { index, total: total || 0 }
+  }
+  return null
+}
+
 function groupContinuation(item, cache) {
+  if (pageMarker(item, cache)) return 1
   const summary = item.summary || {}
   const text = [summary.title, plainTextOfSummary(summary, cache)].filter(Boolean).join(' ')
-  return /(第\s*[一二三四五六七八九十\d]+\s*[页屏]|接上页|续上|上接|page\s*\d+)/i.test(text) ? 1 : 0
+  return /(接上页|续上|上接|下一页|第\s*\d+\s*屏|page\s*\d+)/i.test(text) ? 1 : 0
+}
+
+// A capture carries the time it was taken; an imported file only carries the time
+// it was uploaded, which says nothing about what is on it.
+function isCapturedItem(item) {
+  return Boolean(item && item.source && item.source.kind)
+}
+
+// Two screenshots belong to the same capture batch when they come from the same
+// source, share the frame shape, and are less than GROUP_RUN_GAP_MS apart. Page
+// numbers can only break a batch apart (different document / a page restarted).
+function groupSameRun(left, right, cache) {
+  if (!left.image || !right.image) return false
+  if (!isCapturedItem(left) || !isCapturedItem(right)) return false
+  if (groupSourceKind(left) !== groupSourceKind(right)) return false
+  const aspectA = groupAspect(left)
+  const aspectB = groupAspect(right)
+  if (aspectA && aspectB && Math.abs(aspectA - aspectB) > 0.12) return false
+  const timeA = Date.parse(left.createdAt)
+  const timeB = Date.parse(right.createdAt)
+  if (!Number.isFinite(timeA) || !Number.isFinite(timeB)) return false
+  const delta = timeB - timeA
+  if (delta < GROUP_MIN_GAP_MS || delta > GROUP_RUN_GAP_MS) return false
+  const pageA = pageMarker(left, cache)
+  const pageB = pageMarker(right, cache)
+  if (pageA && pageB && pageA.total && pageB.total) {
+    if (pageA.total !== pageB.total) return false
+    // Only a page 1 after real progress is a restart; a stray back reference from
+    // the summary ("见第 2 页") must not cut the batch in half.
+    if (pageB.index === 1 && pageA.index > 1) return false
+  }
+  return true
 }
 
 function groupScore(left, right, cache) {
@@ -3203,6 +3300,16 @@ function groupScore(left, right, cache) {
   const aspectA = groupAspect(left)
   const aspectB = groupAspect(right)
   if (aspectA && aspectB && Math.abs(aspectA - aspectB) > 0.12) return 0
+  // Page numbers settle the question: a different page total, or a page that does
+  // not move forward in time, means these are not consecutive screens.
+  const pageA = pageMarker(left, cache)
+  const pageB = pageMarker(right, cache)
+  if (pageA && pageB) {
+    if (pageA.total && pageB.total && pageA.total !== pageB.total) return 0
+    const earlier = timeA <= timeB ? pageA : pageB
+    const later = timeA <= timeB ? pageB : pageA
+    if (later.index <= earlier.index) return 0
+  }
   const summaryA = left.summary || {}
   const summaryB = right.summary || {}
   const bodyA = plainTextOfSummary(summaryA, cache).slice(0, 700)
@@ -3217,7 +3324,7 @@ function groupScore(left, right, cache) {
   const continuation = Math.max(groupContinuation(left, cache), groupContinuation(right, cache))
   const score = 0.26 * title + 0.14 * body + 0.18 * overlap + 0.20 * time + 0.12 * aspect + 0.10 * continuation
   const quick = delta <= 5 * 60 * 1000
-  const quickEvidence = quick && overlap > 0 && continuation > 0 && aspect > 0.8
+  const quickEvidence = quick && continuation > 0 && aspect > 0.8
   if (quickEvidence) return Math.max(score, GROUP_THRESHOLD + 0.08)
   if (score < GROUP_THRESHOLD) return 0
   if (title < 0.12 && body < 0.12 && continuation === 0) return 0
@@ -3235,8 +3342,34 @@ function pruneGroups(items) {
   if (changed) saveGroups()
 }
 
+function groupChunks(list, max) {
+  if (list.length <= max) return [list]
+  // Balance the slices so a long batch never leaves a one-screen leftover.
+  const count = Math.ceil(list.length / max)
+  const size = Math.ceil(list.length / count)
+  const chunks = []
+  for (let index = 0; index < list.length; index += size) chunks.push(list.slice(index, index + size))
+  return chunks
+}
+
 export function rebuildGroups(items) {
   const itemIds = new Set(items.map((item) => item.id))
+  const byId = new Map(items.map((item) => [item.id, item]))
+  const textCache = new WeakMap()
+  const ordered = items
+    .filter((item) => item.status === 'ready' && item.image && Number.isFinite(Date.parse(item.createdAt)))
+    .sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt))
+
+  // One capture batch = screenshots taken back to back (see groupSameRun).
+  const runs = []
+  const runOf = new Map()
+  let currentRun = null
+  for (const item of ordered) {
+    if (currentRun && groupSameRun(currentRun[currentRun.length - 1], item, textCache)) currentRun.push(item)
+    else { currentRun = [item]; runs.push(currentRun) }
+    runOf.set(item.id, runs.length - 1)
+  }
+
   const preserved = {
     groups: {},
     itemIds: new Set(),
@@ -3258,7 +3391,43 @@ export function rebuildGroups(items) {
     }
   }
 
-  const candidates = items.filter((item) => item.status === 'ready' && item.image && !preserved.itemIds.has(item.id))
+  // A merged note keeps its text, but screens that arrive later in the same batch
+  // join the group instead of starting a second one. They stay pending until the
+  // note is merged again.
+  for (const group of Object.values(preserved.groups)) {
+    if (group.status !== 'merged') continue
+    const groupRuns = new Set()
+    const totals = new Set()
+    for (const itemId of group.itemIds) {
+      if (runOf.has(itemId)) groupRuns.add(runOf.get(itemId))
+      const marker = pageMarker(byId.get(itemId), textCache)
+      if (marker && marker.total) totals.add(marker.total)
+    }
+    if (!groupRuns.size) continue
+    const joined = []
+    for (const item of ordered) {
+      if (preserved.itemIds.has(item.id)) continue
+      if (!groupRuns.has(runOf.get(item.id))) continue
+      const marker = pageMarker(item, textCache)
+      if (marker && marker.total && totals.size && !totals.has(marker.total)) continue
+      joined.push(item)
+    }
+    if (!joined.length) continue
+    // Respect the same size limit as auto groups so one note stays readable.
+    const room = Math.max(0, GROUP_MAX - group.itemIds.length)
+    if (!room) continue
+    const accepted = joined.slice(0, room)
+    group.itemIds = group.itemIds.concat(accepted.map((item) => item.id))
+    // Keep capture order so the merged note reads the same way as the article.
+    const positions = new Map(ordered.map((item, index) => [item.id, index]))
+    if (group.itemIds.every((itemId) => positions.has(itemId))) {
+      group.itemIds = group.itemIds.slice().sort((left, right) => positions.get(left) - positions.get(right))
+    }
+    group.updatedAt = new Date().toISOString()
+    for (const item of accepted) preserved.itemIds.add(item.id)
+  }
+
+  const candidates = ordered.filter((item) => !preserved.itemIds.has(item.id))
   const parent = new Map(candidates.map((item) => [item.id, item.id]))
   const find = (id) => {
     let current = id
@@ -3272,7 +3441,14 @@ export function rebuildGroups(items) {
     if (a !== b) parent.set(b, a)
   }
   const pairScores = new Map()
-  const textCache = new WeakMap()
+  // Neighbouring screenshots of one batch stay together even when their text differs.
+  for (const run of runs) {
+    for (let index = 1; index < run.length; index += 1) {
+      const left = run[index - 1]
+      const right = run[index]
+      if (parent.has(left.id) && parent.has(right.id)) union(left.id, right.id)
+    }
+  }
   const byTime = candidates.map((item) => ({ item, at: Date.parse(item.createdAt) }))
     .filter((entry) => Number.isFinite(entry.at))
     .sort((left, right) => left.at - right.at)
@@ -3297,37 +3473,45 @@ export function rebuildGroups(items) {
   }
 
   const autoGroups = {}
-  for (const [root, cluster] of clusters.entries()) {
+  for (const cluster of clusters.values()) {
     if (cluster.length < 2) continue
-    const ordered = cluster.slice().sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
-    const limited = ordered.slice(0, GROUP_MAX)
-    if (limited.length < 2) continue
-    const ids = limited.map((item) => item.id)
-    const id = groupIdFor(ids)
-    let best = 0
-    for (const left of limited) {
-      for (const right of limited) {
-        if (left.id >= right.id) continue
-        const score = pairScores.get(left.id + '|' + right.id) || pairScores.get(right.id + '|' + left.id) || 0
-        if (score > best) best = score
+    const sorted = cluster.slice().sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
+    // Long batches are split in capture order instead of dropping the overflow.
+    for (const limited of groupChunks(sorted, GROUP_MAX)) {
+      if (limited.length < 2) continue
+      const ids = limited.map((item) => item.id)
+      const id = groupIdFor(ids)
+      let best = 0
+      for (const left of limited) {
+        for (const right of limited) {
+          if (left.id >= right.id) continue
+          const score = pairScores.get(left.id + '|' + right.id) || pairScores.get(right.id + '|' + left.id) || 0
+          if (score > best) best = score
+        }
       }
-    }
-    const reasons = []
-    if (best >= GROUP_THRESHOLD) reasons.push('时间接近')
-    if (limited.some((item) => groupContinuation(item))) reasons.push('有连续页面提示')
-    if (reasons.length === 0) reasons.push('内容与时间接近')
-    autoGroups[id] = {
-      id,
-      itemIds: ids,
-      primaryId: ids[0],
-      source: 'auto',
-      status: 'candidate',
-      confidence: Number(best.toFixed(2)),
-      reasons,
-      dismissed: false,
-      createdAt: limited[0].createdAt,
-      updatedAt: new Date().toISOString(),
-      merged: null,
+      let linked = 0
+      for (let index = 1; index < limited.length; index += 1) {
+        if (groupSameRun(limited[index - 1], limited[index], textCache)) linked += 1
+      }
+      const sequential = linked >= Math.max(1, Math.floor(limited.length / 2))
+      const reasons = []
+      if (sequential) reasons.push('同批连续截图')
+      if (best >= GROUP_THRESHOLD) reasons.push('时间接近')
+      if (limited.some((item) => pageMarker(item, textCache))) reasons.push('页码连续')
+      if (reasons.length === 0) reasons.push('内容与时间接近')
+      autoGroups[id] = {
+        id,
+        itemIds: ids,
+        primaryId: ids[0],
+        source: 'auto',
+        status: 'candidate',
+        confidence: Number((sequential ? Math.max(best, 0.8) : best).toFixed(2)),
+        reasons,
+        dismissed: false,
+        createdAt: limited[0].createdAt,
+        updatedAt: new Date().toISOString(),
+        merged: null,
+      }
     }
   }
 
@@ -3379,17 +3563,28 @@ function groupedInsightEntries(items) {
     if (!members.length) continue
     const latest = members.slice().sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0]
     if (group.status === 'merged' && group.merged && group.merged.content) {
+      const mergedIds = Array.isArray(group.merged.sourceItemIds) && group.merged.sourceItemIds.length
+        ? new Set(group.merged.sourceItemIds)
+        : new Set(members.map((member) => member.id))
+      const covered = members.filter((member) => mergedIds.has(member.id))
+      const pending = members.filter((member) => !mergedIds.has(member.id))
+      const mergedLatest = covered.slice().sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0] || latest
       entries.push({
         id: 'group:' + group.id,
         kind: 'group',
         groupId: group.id,
-        createdAt: latest.createdAt,
+        createdAt: mergedLatest.createdAt,
         updatedAt: group.updatedAt,
         status: 'ready',
         image: null,
         summary: group.merged,
-        sourceItemIds: members.map((member) => member.id),
+        sourceItemIds: covered.map((member) => member.id),
       })
+      // Screens that joined after the merge still feed digests and insights until
+      // the note is regenerated.
+      for (const member of pending) {
+        entries.push(Object.assign({}, member, { sourceItemIds: [member.id], groupId: group.id }))
+      }
     } else {
       for (const member of members) {
         entries.push(Object.assign({}, member, { sourceItemIds: [member.id], groupId: group.id }))
@@ -3423,10 +3618,13 @@ export async function mergeGroup(ctx, items, group) {
   const prompt = promptFor('merge', language)
   if (!prompt) throw new Error('合并提示词缺失')
   const english = language === 'en'
+  // Share the 26k prompt budget across the screens instead of dropping the tail
+  // of the batch once the material gets long.
+  const contentBudget = Math.max(600, Math.min(6000, Math.floor(24000 / Math.max(1, members.length))))
   const material = members.map((item, index) => {
     const summary = item.summary || {}
     const title = summary.title || (english ? 'Untitled' : '未命名')
-    const content = plainTextOfSummary(summary).slice(0, 6000)
+    const content = plainTextOfSummary(summary).slice(0, contentBudget)
     return english
       ? `## Screen ${index + 1}\nTime: ${item.createdAt}\nTitle: ${title}\n${content}`
       : `## 第 ${index + 1} 屏\n时间：${item.createdAt}\n标题：${title}\n${content}`
@@ -3460,8 +3658,11 @@ export async function mergeGroup(ctx, items, group) {
     }
     const current = groupStore.groups[group.id]
     const currentIds = current && Array.isArray(current.itemIds) ? current.itemIds : []
-    const sameMembers = currentIds.length === memberIds.length && memberIds.every((id) => currentIds.includes(id))
-    if (!current || !sameMembers || missingSourceIds(memberIdsToCheck, items).length) throw sourcesChangedError()
+    const keptMembers = memberIds.every((id) => currentIds.includes(id))
+    // Screens may have joined the group while the model was working. The note
+    // covers the snapshot it started with and the newcomers stay pending, so only
+    // a member that disappeared invalidates the result.
+    if (!current || !keptMembers || missingSourceIds(memberIdsToCheck, items).length) throw sourcesChangedError()
     current.merged = mergedCandidate
     current.status = 'merged'
     current.updatedAt = new Date().toISOString()
@@ -4074,13 +4275,14 @@ function applyRuntime(ctx, gate) {
           if (!trusted(req)) return sendError(res, 403, 'forbidden')
           const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase()
           const name = headerText(req.headers['x-auracap-name']) || '未命名文件'
+          const capturedAt = normalizeCapturedAt(headerText(req.headers['x-auracap-captured-at']))
           let data
           try { data = await readBody(req, MAX_IMPORT_BYTES) } catch (error) { return sendError(res, error.status || 400, error.message) }
           if (!data.length) return sendError(res, 400, '空文件')
           try {
             const imageType = MEDIA.has(type) ? type : imageTypeFromName(name)
             if (imageType) {
-              const item = await addImageItem(ctx, items, data, imageType, name, { kind: 'local', name })
+              const item = await addImageItem(ctx, items, data, imageType, name, { kind: 'local', name }, capturedAt)
               return sendJson(res, 202, { item })
             }
             if (type === 'application/pdf' || String(name).toLowerCase().endsWith('.pdf')) {
